@@ -59,13 +59,14 @@ def find_user_config(data, user):
 def capture_attempt():
     events = []
     press_times = {}
-    last_release_time = None
+    last_press_time = None
 
     print("\nType this exact phrase, then press Enter:")
     print(PHRASE)
     print("\nStart typing below:")
 
     def on_press(key):
+        nonlocal last_press_time
         now = __import__("time").perf_counter()
 
         if key == keyboard.Key.enter:
@@ -79,8 +80,8 @@ def capture_attempt():
         key_name = char if char is not None else str(key)
 
         flight = (
-            (now - last_release_time) * 1000
-            if last_release_time is not None else np.nan
+            (now - last_press_time) * 1000
+            if last_press_time is not None else np.nan
         )
 
         events.append({
@@ -90,12 +91,11 @@ def capture_attempt():
             "dwell_time_ms": np.nan,
             "flight_time_ms": flight,
         })
+        last_press_time = now
 
         press_times[key] = (now, len(events) - 1)
 
     def on_release(key):
-        nonlocal last_release_time
-
         now = __import__("time").perf_counter()
 
         if key == keyboard.Key.enter:
@@ -105,7 +105,6 @@ def capture_attempt():
             start, index = press_times.pop(key)
             events[index]["release_time"] = now
             events[index]["dwell_time_ms"] = (now - start) * 1000
-            last_release_time = now
 
     with keyboard.Listener(
         on_press=on_press,

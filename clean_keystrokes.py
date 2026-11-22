@@ -196,10 +196,8 @@ def validate_timing(group):
     if not valid_press.is_monotonic_increasing:
         reasons.append("Press timestamps are not chronological")
 
-    valid_release = release.dropna()
-
-    if not valid_release.is_monotonic_increasing:
-        reasons.append("Release timestamps are not chronological")
+    # Releases may be out of order when keys overlap; phrase order is
+    # determined by press timestamps, so do not reject overlapping keys.
 
     # Flight time is normally undefined for the first key of an attempt.
     if len(group) > 0:
@@ -253,6 +251,10 @@ for (user_id, attempt_id), original_group in grouped:
         na_position="last",
         kind="stable"
     ).copy()
+
+    # Rebuild flight time as consecutive press-to-press intervals.
+    # This migrates existing raw CSV data without recollection.
+    group["flight_time_ms"] = group["press_time"].diff() * 1000
 
     # ------------------------------------------------------
     # A. Check user and attempt identifiers

@@ -95,7 +95,7 @@
             let pending = new Map();
 
             let typed = "";
-            let lastReleaseTime = null;
+            let lastPressTime = null;
             let completed = false;
 
             function sendValue(value) {
@@ -132,7 +132,7 @@
                 events = [];
                 pending.clear();
                 typed = "";
-                lastReleaseTime = null;
+            lastPressTime = null;
                 completed = false;
 
                 statusDisplay.textContent =
@@ -243,12 +243,11 @@
 
                 const pressMs = performance.now();
 
-                // Match the working pynput definition: measure from the
-                // most recent tracked key release before this keydown.
+                // Flight time is the interval between consecutive key presses.
                 const flightMs =
-                    lastReleaseTime === null
+                    lastPressTime === null
                         ? null
-                        : pressMs - lastReleaseTime;
+                        : pressMs - lastPressTime;
 
                 const record = {
                     key: char,
@@ -261,6 +260,7 @@
                 events.push(record);
                 pending.set(code, record);
                 typed += char;
+                lastPressTime = pressMs;
 
                 statusDisplay.textContent =
                     "Keep typing the phrase.";
@@ -280,8 +280,6 @@
 
                 record.release_ms = releaseMs;
 
-                // Update on each tracked key release, matching pynput.
-                lastReleaseTime = releaseMs;
                 pending.delete(code);
 
                 if (typed.length === phrase.length && pending.size === 0) {

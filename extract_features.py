@@ -127,6 +127,10 @@ for (user_id, attempt_id), original_group in groups:
         na_position="last",
     ).reset_index(drop=True)
 
+    # Recompute inter-press intervals so existing event CSVs migrate
+    # automatically from release-to-press flight times.
+    group["flight_time_ms"] = group["press_time"].diff() * 1000
+
     # --------------------------------------------------------
     # A. Validate identity and event count
     # --------------------------------------------------------
@@ -176,8 +180,7 @@ for (user_id, attempt_id), original_group in groups:
     if not group["press_time"].is_monotonic_increasing:
         reasons.append("Press timestamps are not chronological")
 
-    if not group["release_time"].is_monotonic_increasing:
-        reasons.append("Release timestamps are not chronological")
+    # Release events can be out of order when the user overlaps keys.
 
     # Dwell time must agree with the timestamps.
     expected_dwell = (

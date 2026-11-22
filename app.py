@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
+import matplotlib.pyplot as plt
 
 
 # =========================================================
@@ -14,10 +15,18 @@ import streamlit.components.v1 as components
 # =========================================================
 
 PHRASE = "the quick brown fox jumps over the lazy dog"
+DISPLAY_NAMES = {
+    "User1": "Pruthvi",
+    "User2": "Ganavi",
+    "User3": "Liza",
+    "User4": "Suharshini",
+}
 
 BASE_DIR = Path(__file__).resolve().parent
 MODEL_DIR = BASE_DIR / "authentication_models"
 METADATA_FILE = MODEL_DIR / "authentication_metadata.json"
+IDENTIFICATION_DIR = BASE_DIR / "results"
+IDENTIFICATION_METADATA_FILE = IDENTIFICATION_DIR / "model_metadata.json"
 COMPONENT_DIR = BASE_DIR / "typing_component"
 
 keystroke_capture = components.declare_component(
@@ -181,8 +190,15 @@ st.markdown(
 
     div.stButton > button[kind="primary"] {
         background: linear-gradient(100deg, #32d9c8, #65a6ff);
-        color: #07111e;
+        color: #04111c !important;
+        -webkit-text-fill-color: #04111c;
+        font-weight: 800;
         border: none;
+    }
+
+    div.stButton > button[kind="primary"] p {
+        color: #04111c !important;
+        -webkit-text-fill-color: #04111c;
     }
 
     div[data-baseweb="select"] > div {
@@ -316,6 +332,15 @@ def load_authentication_resources():
     return metadata, users, feature_columns, models, configs
 
 
+@st.cache_resource
+def load_identification_resources():
+    """Load the saved four-class user-identification model."""
+    with IDENTIFICATION_METADATA_FILE.open("r", encoding="utf-8") as file:
+        metadata = json.load(file)
+    model = joblib.load(IDENTIFICATION_DIR / "best_keystroke_model.joblib")
+    return metadata, model
+
+
 # =========================================================
 # 4. FEATURE EXTRACTION
 # =========================================================
@@ -382,18 +407,9 @@ def extract_features(events, feature_columns):
 
         dwell = releases - presses
 
-        raw_flights = [
-            event.get("flight_ms", event.get("flight_time_ms"))
-            for event in events[1:]
-        ]
-
-        flight = np.asarray(
-            [
-                np.nan if value is None else float(value)
-                for value in raw_flights
-            ],
-            dtype=float,
-        )
+        # Derive inter-press intervals from timestamps so old component
+        # payloads and new payloads use the same definition.
+        flight = np.diff(presses)
 
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
         raise ValueError(
@@ -465,6 +481,53 @@ def extract_features(events, feature_columns):
         )
 
     return X
+
+
+def moving_average_fir(signal, taps=3):
+    """Apply a causal moving-average FIR filter by discrete convolution."""
+    signal = np.asarray(signal, dtype=float)
+    if signal.ndim != 1 or signal.size == 0:
+        raise ValueError("Signal must be a non-empty one-dimensional sequence.")
+    kernel = np.ones(taps, dtype=float) / taps
+    # Full convolution includes filter startup; retain input-length output.
+    filtered = np.convolve(signal, kernel, mode="full")[:signal.size]
+    return filtered, kernel
+
+
+def render_signal_processing(events):
+    """Show timing sequences as discrete-time signals and their FIR output."""
+    presses = np.asarray([float(event["press_ms"]) for event in events])
+    releases = np.asarray([float(event["release_ms"]) for event in events])
+    dwell = releases - presses
+    inter_press = np.diff(presses)
+
+    dwell_filtered, kernel = moving_average_fir(dwell)
+    flight_filtered, _ = moving_average_fir(inter_press)
+
+    st.markdown("#### Signals and Systems: timing signals + FIR filter")
+    st.caption(
+        "Each sample is a key-position timing measurement: dwell[n] is key-hold "
+        "duration and inter_press[n] is the interval between consecutive presses. "
+        "The three-tap moving average smooths each discrete-time sequence."
+    )
+    st.latex(r"y[n] = x[n] * h[n],\quad h[n] = \frac{1}{3}[1,1,1]")
+
+    fig, axes = plt.subplots(2, 1, figsize=(10, 5), sharex=False)
+    axes[0].plot(np.arange(1, len(dwell) + 1), dwell, "o-", alpha=0.55, label="Raw dwell")
+    axes[0].plot(np.arange(1, len(dwell_filtered) + 1), dwell_filtered, "-", linewidth=2, label="Filtered")
+    axes[0].set(title="Dwell-time signal", ylabel="Milliseconds", xlabel="Key position n")
+    axes[0].legend(loc="upper right")
+    axes[0].grid(alpha=0.2)
+
+    axes[1].plot(np.arange(2, len(presses) + 1), inter_press, "o-", alpha=0.55, label="Raw inter-press")
+    axes[1].plot(np.arange(2, len(presses) + 1), flight_filtered, "-", linewidth=2, label="Filtered")
+    axes[1].set(title="Inter-press interval signal", ylabel="Milliseconds", xlabel="Key position n")
+    axes[1].legend(loc="upper right")
+    axes[1].grid(alpha=0.2)
+    fig.tight_layout()
+    st.pyplot(fig, use_container_width=True)
+    plt.close(fig)
+    st.caption(f"FIR convolution kernel: {np.array2string(kernel, precision=3)}. The classifier still uses the original timing features.")
 
 
 # =========================================================
@@ -602,6 +665,7 @@ with st.sidebar:
         "NAVIGATION",
         [
             "Live Authentication",
+            "User Identification",
             "How It Works",
             "Model Evaluation",
         ],
@@ -650,6 +714,7 @@ if page == "Live Authentication":
         selected_user = st.selectbox(
             "Claimed user identity",
             users,
+            format_func=lambda user: DISPLAY_NAMES.get(user, user),
             key="selected_user",
         )
 
@@ -662,9 +727,13 @@ if page == "Live Authentication":
             "Click inside the typing area below and type the phrase."
         )
 
+        if "capture_reset_token" not in st.session_state:
+            st.session_state["capture_reset_token"] = 0
+
         capture_data = keystroke_capture(
             phrase=PHRASE,
-            key="live_keystroke_capture",
+            reset_token=st.session_state["capture_reset_token"],
+            key=f"live_keystroke_capture_{st.session_state['capture_reset_token']}",
             default=None,
         )
 
@@ -687,6 +756,9 @@ if page == "Live Authentication":
             type="primary",
             use_container_width=True,
         ):
+            st.session_state.pop("last_auth_result", None)
+            st.session_state.pop("last_auth_user", None)
+            st.session_state.pop("last_auth_error", None)
             try:
                 if not completed:
                     raise ValueError(
@@ -707,81 +779,115 @@ if page == "Live Authentication":
                 st.session_state["last_auth_user"] = selected_user
 
             except Exception as exc:
-                st.session_state.pop("last_auth_result", None)
-                st.error(str(exc))
+                st.session_state["last_auth_error"] = str(exc)
 
-    with right:
-        st.markdown(
-            '<div class="section-label">VERIFICATION SUMMARY</div>',
-            unsafe_allow_html=True,
+        if st.session_state.get("last_auth_error"):
+            st.error(st.session_state["last_auth_error"])
+
+        result = st.session_state.get("last_auth_result")
+        last_user = st.session_state.get("last_auth_user")
+        if result and last_user == selected_user:
+            st.markdown("### Authentication result")
+            if result["accepted"]:
+                st.success(f"ACCESS ACCEPTED — {DISPLAY_NAMES.get(selected_user, selected_user)}")
+            else:
+                st.error(f"ACCESS DENIED — {DISPLAY_NAMES.get(selected_user, selected_user)}")
+            metric_a, metric_b = st.columns(2)
+            with metric_a:
+                render_metric("Genuine probability", f"{result['probability'] * 100:.1f}%")
+            with metric_b:
+                render_metric("Required threshold", f"{result['threshold'] * 100:.1f}%")
+
+        if completed:
+            with st.expander("View timing signals and convolution filter", expanded=False):
+                try:
+                    render_signal_processing(events)
+                except (KeyError, TypeError, ValueError) as exc:
+                    st.info(f"Signal plot unavailable for this capture: {exc}")
+
+        if st.button("↻ Retry / clear attempt", use_container_width=True):
+            st.session_state["capture_reset_token"] += 1
+            for state_key in ("last_auth_result", "last_auth_user", "last_auth_error"):
+                st.session_state.pop(state_key, None)
+            st.rerun()
+
+
+elif page == "User Identification":
+    render_section_heading(
+        "FOUR-CLASS CLASSIFICATION",
+        "Identify the typist",
+        "Type the phrase and let the multiclass model predict which of the four enrolled users produced the timing pattern.",
+    )
+    try:
+        identification_metadata, identification_model = load_identification_resources()
+    except Exception as exc:
+        st.error("Could not load the user-identification model.")
+        st.caption(f"Check results/model_metadata.json and results/best_keystroke_model.joblib: {exc}")
+        st.stop()
+
+    st.markdown(f'<div class="phrase-box">{PHRASE}</div>', unsafe_allow_html=True)
+    st.caption("Type the displayed phrase in the capture area. The model returns its most likely user and class probabilities.")
+
+    if "identification_reset_token" not in st.session_state:
+        st.session_state["identification_reset_token"] = 0
+    identification_capture = keystroke_capture(
+        phrase=PHRASE,
+        reset_token=st.session_state["identification_reset_token"],
+        key=f"identification_capture_{st.session_state['identification_reset_token']}",
+        default=None,
+    )
+    if not isinstance(identification_capture, dict):
+        identification_capture = {}
+    identification_completed = bool(identification_capture.get("completed", False))
+    identification_events = identification_capture.get("keystrokes", [])
+    if identification_completed:
+        st.success("Typing capture completed.")
+    else:
+        st.info("Waiting for the complete phrase.")
+
+    if st.button("🔎 Identify user", type="primary", use_container_width=True, key="identify_user_button"):
+        st.session_state.pop("identification_result", None)
+        st.session_state.pop("identification_error", None)
+        try:
+            if not identification_completed:
+                raise ValueError("Finish typing the phrase first.")
+            X_identification = extract_features(
+                identification_events,
+                identification_metadata["feature_columns"],
+            )
+            probabilities = identification_model.predict_proba(X_identification)[0]
+            classes = list(identification_model.classes_)
+            ranked = sorted(zip(classes, probabilities), key=lambda pair: pair[1], reverse=True)
+            st.session_state["identification_result"] = [
+                {
+                    "user": str(label),
+                    "display_name": DISPLAY_NAMES.get(str(label), str(label)),
+                    "probability": float(probability),
+                }
+                for label, probability in ranked
+            ]
+        except Exception as exc:
+            st.session_state["identification_error"] = str(exc)
+
+    if st.session_state.get("identification_error"):
+        st.error(st.session_state["identification_error"])
+    ranked_result = st.session_state.get("identification_result")
+    if ranked_result:
+        st.markdown(f"### Predicted user: {ranked_result[0]['display_name']}")
+        st.progress(ranked_result[0]["probability"], text=f"Model probability: {ranked_result[0]['probability']:.1%}")
+        st.dataframe(
+            pd.DataFrame([{"User": row["display_name"], "Probability": f"{row['probability']:.1%}"} for row in ranked_result]),
+            hide_index=True,
+            use_container_width=True,
         )
-
-        st.markdown(
-            """
-            <div class="section-card">
-                <h3>Behavioral identity check</h3>
-                <p>
-                    KeyShield compares the current typing pattern
-                    against the selected user's trained verifier.
-                </p>
-                <hr>
-                <p><b>Input</b>: keyboard timing events</p>
-                <p><b>Features</b>: dwell and flight timings</p>
-                <p><b>Decision</b>: probability versus user threshold</p>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
-
-        st.caption(
-            "A high probability is the model's confidence for its "
-            "positive class, not a guarantee of identity."
-        )
-
-    result = st.session_state.get("last_auth_result")
-    last_user = st.session_state.get("last_auth_user")
-
-    if result and last_user == selected_user:
-        st.divider()
-        st.markdown("## Authentication result")
-
-        probability_percent = result["probability"] * 100
-        threshold_percent = result["threshold"] * 100
-
-        if result["accepted"]:
-            st.success(
-                f"ACCESS ACCEPTED — {selected_user}"
-            )
-        else:
-            st.error(
-                f"ACCESS DENIED — {selected_user}"
-            )
-
-        c1, c2, c3 = st.columns(3)
-
-        with c1:
-            render_metric(
-                "Genuine-class probability",
-                f"{probability_percent:.2f}%",
-            )
-
-        with c2:
-            render_metric(
-                "Decision threshold",
-                f"{threshold_percent:.2f}%",
-            )
-
-        with c3:
-            render_metric(
-                "Decision",
-                "ACCEPTED" if result["accepted"] else "DENIED",
-            )
-
-        st.caption(
-            "This is a prototype. Results depend on the trained "
-            "model, capture quality, and evaluation data."
-        )
-
+    if identification_completed:
+        with st.expander("View timing signals and convolution filter"):
+            render_signal_processing(identification_events)
+    if st.button("↻ Retry / clear attempt", use_container_width=True, key="identify_retry_button"):
+        st.session_state["identification_reset_token"] += 1
+        for state_key in ("identification_result", "identification_error"):
+            st.session_state.pop(state_key, None)
+        st.rerun()
 
 # =========================================================
 # 9. HOW IT WORKS PAGE
@@ -845,48 +951,20 @@ elif page == "How It Works":
             unsafe_allow_html=True,
         )
 
-    st.markdown("### Signals and Systems connection")
+    st.markdown("### Signals and Systems: discrete signals and convolution")
 
     st.markdown(
         """
-        This project treats typing as a sequence of time-dependent
-        events. The press and release timestamps provide temporal
-        measurements from which behavioral signals are derived.
-
-        - **Time-domain analysis:** dwell time measures how long a
-          key is held; flight time represents the interval between
-          successive key presses according to the dataset's
-          measurement convention.
-        - **Statistical feature extraction:** mean, standard
-          deviation, median, minimum, maximum, and range summarize
-          timing variability.
-        - **Sequence analysis:** position-wise features preserve
-          timing information for individual characters and transitions.
-        - **Machine learning:** the extracted timing features are
-          supplied to trained user-specific verification models.
+        Each attempt creates discrete-time sequences indexed by key
+        position: dwell[n] is the duration key n is held, and
+        inter_press[n] is the time between presses n-1 and n. The app
+        demonstrates a three-tap moving-average FIR filter by convolving
+        each sequence with h[n] = [1/3, 1/3, 1/3]. This smooths local timing
+        variation. The plots show the raw and filtered signals; authentication
+        continues to use the original features so this demonstration does not
+        change the trained models.
         """
     )
-
-    st.warning(
-        "The current implementation uses time-domain timing features. "
-        "It does not perform FFT or DFT analysis."
-    )
-
-    st.markdown("### Important limitations")
-
-    st.markdown(
-        """
-        - A fixed phrase makes the typing challenge repeatable, but
-          it can also be observed or copied.
-        - Typing speed can change with fatigue, keyboard hardware,
-          posture, or other conditions.
-        - A small dataset may not represent the full range of
-          real-world typing behavior.
-        - Authentication thresholds should be validated on
-          independent data before any security-critical use.
-        """
-    )
-
 
 # =========================================================
 # 10. MODEL EVALUATION PAGE
@@ -906,25 +984,25 @@ elif page == "Model Evaluation":
     evaluation = pd.DataFrame(
         [
             {
-                "User": "User1",
+                "User": DISPLAY_NAMES["User1"],
                 "Accuracy (%)": 94.34,
                 "FAR (%)": 2.52,
                 "FRR (%)": 15.00,
             },
             {
-                "User": "User2",
+                "User": DISPLAY_NAMES["User2"],
                 "Accuracy (%)": 93.08,
                 "FAR (%)": 7.56,
                 "FRR (%)": 5.00,
             },
             {
-                "User": "User3",
+                "User": DISPLAY_NAMES["User3"],
                 "Accuracy (%)": 100.00,
                 "FAR (%)": 0.00,
                 "FRR (%)": 0.00,
             },
             {
-                "User": "User4",
+                "User": DISPLAY_NAMES["User4"],
                 "Accuracy (%)": 100.00,
                 "FAR (%)": 0.00,
                 "FRR (%)": 0.00,

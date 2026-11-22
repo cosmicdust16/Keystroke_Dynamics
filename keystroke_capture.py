@@ -98,7 +98,7 @@ if not file_exists:
 typed_text = ""
 press_times = {}
 attempt_events = []
-last_release_time = None
+last_press_time = None
 complete_pending = False
 
 
@@ -131,7 +131,7 @@ def update_typed_text(key):
 
 
 def on_press(key):
-    global complete_pending, typed_text
+    global complete_pending, typed_text, last_press_time
 
     current_time = time.perf_counter()
 
@@ -152,9 +152,9 @@ def on_press(key):
     if key in press_times:
         return
 
-    if last_release_time is not None:
+    if last_press_time is not None:
         flight_time = (
-            current_time - last_release_time
+            current_time - last_press_time
         ) * 1000
     else:
         flight_time = None
@@ -163,6 +163,7 @@ def on_press(key):
         "press_time": current_time,
         "flight_time": flight_time
     }
+    last_press_time = current_time
 
     update_typed_text(key)
 
@@ -176,7 +177,6 @@ def on_press(key):
 
 
 def on_release(key):
-    global last_release_time
     global attempt_id, typed_text, complete_pending
 
     release_time = time.perf_counter()
@@ -206,8 +206,6 @@ def on_release(key):
             f"Released: {key_name} | "
             f"Dwell: {dwell_time:.2f} ms"
         )
-
-    last_release_time = release_time
 
     # Save after the final character is released
     if complete_pending and key_name.lower() == "g":
