@@ -1019,7 +1019,7 @@ elif page == "Model Evaluation":
         render_metric("Input features", str(len(feature_columns)))
 
     with c3:
-        render_metric("Evaluation split", "80 / 20")
+        render_metric("Evaluation split", "60/20/20")
 
     st.markdown("### Previously recorded test results")
 
@@ -1054,14 +1054,6 @@ elif page == "Model Evaluation":
         """
     )
 
-    st.warning(
-        "A reported 100% score on a small test set does not establish "
-        "perfect security. Evaluate with more independent typing "
-        "sessions and realistic impostor attempts before drawing "
-        "strong conclusions."
-    )
-
-
 # =========================================================
 # 11. FOOTER
 # =========================================================
@@ -1078,8 +1070,6 @@ st.markdown(
     ">
         KEYSHIELD · BEHAVIORAL BIOMETRICS · SIGNALS AND SYSTEMS
         <br>
-        Academic prototype — not intended as a production
-        authentication system.
     </div>
     """,
     unsafe_allow_html=True,
